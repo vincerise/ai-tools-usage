@@ -57,6 +57,12 @@ struct UsageRecord: Hashable, Codable {
                     inputUncached: inputUncached, cacheRead: cacheRead, cacheWrite: cacheWrite, output: output,
                     projectCwd: projectCwd, projectGitRoot: projectGitRoot)
     }
+
+    func with(provider: ProviderKind, sessionId: String, projectCwd: String) -> UsageRecord {
+        UsageRecord(provider: provider, sessionId: sessionId, model: model, timestamp: timestamp,
+                    inputUncached: inputUncached, cacheRead: cacheRead, cacheWrite: cacheWrite, output: output,
+                    projectCwd: projectCwd, projectGitRoot: projectGitRoot)
+    }
 }
 
 extension UsageRecord {
@@ -82,7 +88,7 @@ extension UsageRecord {
 
 /// UI 上的"环境"。Codex Desktop/IDE 与 Codex CLI 共用数据源但分开展示。
 enum ProviderKind: String, CaseIterable, Codable, Identifiable, Hashable {
-    case codex, codexCLI, claudeCode, devin, cursor, windsurf, antigravity, qoder, trae, codebuddy
+    case codex, codexCLI, claudeCode, devin, cursor, windsurf, antigravity, antigravityCLI, qoder, trae, codebuddy
 
     var id: String { rawValue }
 
@@ -95,6 +101,7 @@ enum ProviderKind: String, CaseIterable, Codable, Identifiable, Hashable {
         case .cursor: return "Cursor"
         case .windsurf: return "Windsurf"
         case .antigravity: return "Antigravity"
+        case .antigravityCLI: return "Antigravity CLI"
         case .qoder: return "Qoder"
         case .trae: return "TRAE"
         case .codebuddy: return "CodeBuddy"
@@ -110,6 +117,7 @@ enum ProviderKind: String, CaseIterable, Codable, Identifiable, Hashable {
         case .cursor: return "cursorarrow.rays"
         case .windsurf: return "wind"
         case .antigravity: return "arrow.up.circle"
+        case .antigravityCLI: return "terminal.fill"
         case .qoder: return "q.circle"
         case .trae: return "t.circle"
         case .codebuddy: return "person.2"
@@ -123,7 +131,7 @@ enum ProviderKind: String, CaseIterable, Codable, Identifiable, Hashable {
         case .devin: return .devin
         case .cursor: return .cursor
         case .windsurf: return .windsurf
-        case .antigravity: return .antigravity
+        case .antigravity, .antigravityCLI: return .antigravity
         case .qoder: return .qoder
         case .trae: return .trae
         case .codebuddy: return .codebuddy
@@ -164,15 +172,15 @@ enum SourceKind: String, CaseIterable, Codable, Identifiable {
         case .qoder: return "Qoder"
         case .codebuddy: return "CodeBuddy Code"
         case .windsurf: return "Windsurf"
-        case .antigravity: return "Antigravity"
+        case .antigravity: return "Antigravity（App / IDE / CLI）"
         case .trae: return "TRAE"
         }
     }
 
     var capability: SourceCapability {
         switch self {
-        case .claudeCode, .codex, .devin, .cursor, .qoder, .codebuddy: return .tokens
-        case .windsurf, .antigravity: return .sessionsOnly
+        case .claudeCode, .codex, .devin, .cursor, .qoder, .codebuddy, .antigravity: return .tokens
+        case .windsurf: return .sessionsOnly
         case .trae: return .unavailable
         }
     }
@@ -186,7 +194,7 @@ enum SourceKind: String, CaseIterable, Codable, Identifiable {
         case .qoder: return "Qoder 的 SharedClientCache/cache/db/local.db 文件路径"
         case .codebuddy: return "包含 <project>/<session>.jsonl 的目录（与 Claude Code 同格式）"
         case .windsurf: return "cascade 会话目录（*.pb，本地加密，仅统计会话数）"
-        case .antigravity: return "conversations 目录（*.pb，本地加密，仅统计会话数）"
+        case .antigravity: return "Antigravity 数据目录（含 brain/ 与 conversations/）"
         case .trae: return "TRAE 本地库为 SQLCipher 加密，暂无法读取"
         }
     }
@@ -202,9 +210,28 @@ enum SourceKind: String, CaseIterable, Codable, Identifiable {
         case .qoder: return ["\(appSupport)/Qoder/SharedClientCache/cache/db/local.db", "\(home)/.qoder/shared_client/cache/db/local.db"]
         case .codebuddy: return ["\(home)/.codebuddy/projects"]
         case .windsurf: return ["\(home)/.codeium/windsurf/cascade"]
-        case .antigravity: return ["\(home)/.gemini/antigravity/conversations", "\(home)/.gemini/antigravity-ide/conversations"]
+        case .antigravity:
+            return [
+                "\(home)/.gemini/antigravity",
+                "\(home)/.gemini/antigravity-ide",
+                "\(home)/.gemini/antigravity-cli",
+            ]
         case .trae: return ["\(appSupport)/Trae/ModularData/ai-agent", "\(appSupport)/Trae CN/ModularData/ai-agent"]
         }
+    }
+
+    /// 旧版默认值只扫 App / IDE 的 `conversations/`；若用户未手改过路径，启动时自动迁到三套数据根目录。
+    static func migratedAntigravityPaths(_ paths: [String], home: String = NSHomeDirectory()) -> [String] {
+        let legacy = [
+            "\(home)/.gemini/antigravity/conversations",
+            "\(home)/.gemini/antigravity-ide/conversations",
+        ]
+        guard paths == legacy else { return paths }
+        return [
+            "\(home)/.gemini/antigravity",
+            "\(home)/.gemini/antigravity-ide",
+            "\(home)/.gemini/antigravity-cli",
+        ]
     }
 
     /// 界面上该显示的默认路径。演示模式换成 `/Users/you/...`：「数据源」页会把这几行
@@ -238,7 +265,7 @@ enum SourceKind: String, CaseIterable, Codable, Identifiable {
         case .cursor: return CursorProvider()
         case .qoder: return QoderProvider()
         case .windsurf: return SessionFilesProvider(kind: .windsurf, fileExtension: "pb")
-        case .antigravity: return SessionFilesProvider(kind: .antigravity, fileExtension: "pb")
+        case .antigravity: return AntigravityProvider()
         case .trae: return EmptyProvider()
         }
     }

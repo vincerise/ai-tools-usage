@@ -139,14 +139,29 @@ final class PricingService: ObservableObject {
         }
     }
 
+    /// 渠道归一化优先级：裸键最优先，其次官方渠道，最后第三方代理；同级优先保留含 cacheRead 单价的条目。
+    static func providerPriority(for key: String, price: ModelPrice) -> (Int, Int, String) {
+        let lower = key.lowercased()
+        let cacheRank = price.cacheRead != nil ? 0 : 1
+        if !lower.contains("/") { return (0, cacheRank, lower) }
+        let firstParty = ["gemini/", "vertex_ai/", "anthropic/", "openai/"]
+        if firstParty.contains(where: { lower.hasPrefix($0) }) { return (1, cacheRank, lower) }
+        return (2, cacheRank, lower)
+    }
+
     /// 把一张已经解析好的价格表装进查表结构。`apply(data:)` 与演示模式共用它 ——
     /// 归一化与模糊匹配只该有一份实现，否则演示模式里命中的条目口径会和真表不一致。
     private func install(_ table: [String: ModelPrice]) {
         remote = table
         normalizedRemote = [:]
+        var bestRank: [String: (Int, Int, String)] = [:]
         for (k, v) in table {
             let stripped = Self.stripProvider(k).lowercased()
-            if normalizedRemote[stripped] == nil || !k.contains("/") { normalizedRemote[stripped] = v }
+            let rank = Self.providerPriority(for: k, price: v)
+            if bestRank[stripped] == nil || rank < bestRank[stripped]! {
+                bestRank[stripped] = rank
+                normalizedRemote[stripped] = v
+            }
         }
         cache.removeAll()
         objectWillChange.send()
@@ -228,8 +243,8 @@ final class PricingService: ObservableObject {
     static func candidates(for model: String) -> [String] {
         var list: [String] = [model]
         var m = model
-        // Drop effort / tier suffixes used by Devin and others: "-medium", "-high", "-low", "-thinking"
-        for suffix in ["-medium", "-high", "-low", "-max", "-thinking", "-latest"] where m.hasSuffix(suffix) {
+        // Drop effort / tier suffixes used by Devin, Antigravity and others: "-xhigh", "-medium", "-high", "-low", "-max", "-thinking", "-latest"
+        for suffix in ["-xhigh", "-medium", "-high", "-low", "-max", "-thinking", "-latest"] where m.hasSuffix(suffix) {
             m.removeLast(suffix.count); list.append(m)
         }
         // Drop trailing date stamps: "-20250929" / "-2025-09-29"

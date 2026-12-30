@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SQLite3
 
 /// `--selftest`：一套不需要窗口、不联网、不碰用户数据的断言。
 ///
@@ -63,6 +64,7 @@ enum SelfTest {
         testSchemaCompatibility()
         testClaudeCodeParser()
         testCodexParser()
+        testAntigravityParser()
         testAggregate()
         testProjectGrouping()
         testProjectOpener()
@@ -253,6 +255,238 @@ enum SelfTest {
         equal("session_meta 的 cwd 写进每条记录", recs.first?.projectCwd, "/Users/you/work/acme-api")
         expect("同一会话的后续事件都带同一个路径",
                recs.allSatisfy { $0.projectCwd == "/Users/you/work/acme-api" })
+    }
+
+    // MARK: 2c. Antigravity 解析
+
+    private static func testAntigravityParser() {
+        group("2c. Antigravity 解析器")
+        let fm = FileManager.default
+        let root = tempDir("antigravity")
+        defer { try? fm.removeItem(at: root) }
+
+        // ── 单文件转录：四桶口径、CHECKPOINT 模型继承、ERROR 有用量保留、step_index 去重 ──
+        let sampleFile = root.appendingPathComponent("transcript.jsonl")
+        write([
+            #"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-30T10:00:00Z","content":"hi"}"#,
+            // input_tokens 已扣除 cache_read_tokens（远小于 cache_read_tokens），不能再相减
+            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-30T10:00:05Z","model":"gemini-4-neon-high","input_tokens":1200,"cache_read_tokens":50000,"output_tokens":300}"#,
+            // 同一 step_index 重复写出且用量更大：保留 total 更大的那条
+            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-30T10:00:06Z","model":"gemini-4-neon-high","input_tokens":1200,"cache_read_tokens":50000,"output_tokens":400}"#,
+            // CHECKPOINT 带 token 但省略 model 字段：沿用活跃模型
+            #"{"step_index":2,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","created_at":"2026-12-30T10:00:10Z","input_tokens":200,"cache_read_tokens":1000,"cache_write_tokens":50,"output_tokens":100}"#,
+            // ERROR 状态但已产生 token：照常统计
+            #"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"ERROR","created_at":"2026-12-30T10:00:15Z","model":"gemini-pro-orchestrator","input_tokens":80,"cache_read_tokens":0,"output_tokens":20}"#,
+            // 0 token 错误行：不进表
+            #"{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"ERROR","created_at":"2026-12-30T10:00:20Z","model":"gemini-pro-orchestrator","input_tokens":0,"cache_read_tokens":0,"output_tokens":0}"#,
+        ], to: sampleFile)
+
+        let single = AntigravityProvider.scanTranscript(sampleFile)
+        equal("3 条带用量步骤保留（0 token 与重复 step_index 排除）", single.count, 3)
+        if single.count == 3 {
+            equal("input_tokens 直接进 inputUncached（不减 cache_read_tokens）", single[0].inputUncached, 1200)
+            equal("cache_read_tokens 进 cacheRead", single[0].cacheRead, 50000)
+            equal("重复 step_index 保留用量更大的那条（output=400）", single[0].output, 400)
+            equal("CHECKPOINT 省略 model 时继承活跃模型", single[1].model, "gemini-4-neon-high")
+            equal("CHECKPOINT cache_write_tokens 保留", single[1].cacheWrite, 50)
+            equal("ERROR 状态但有用量的步骤照常计入", single[2].model, "gemini-pro-orchestrator")
+            equal("ERROR 步骤 total 正确", single[2].total, 100)
+        }
+
+        // 旧版无 token 转录与空文件
+        let legacyTranscript = root.appendingPathComponent("legacy-transcript.jsonl")
+        write([
+            #"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-08-16T13:26:16Z"}"#,
+            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-08-16T13:27:00Z"}"#,
+        ], to: legacyTranscript)
+        let legacyRecs = AntigravityProvider.scanTranscript(legacyTranscript)
+        equal("旧版无 token 转录产出 1 条仅会话记录", legacyRecs.count, 1)
+        equal("旧版仅会话记录 model 为 <sessions-only>", legacyRecs.first?.model, "<sessions-only>")
+        equal("旧版仅会话记录 total 为 0", legacyRecs.first?.total, 0)
+
+        let emptyTranscript = root.appendingPathComponent("empty-transcript.jsonl")
+        write([], to: emptyTranscript)
+        equal("空转录不产出记录", AntigravityProvider.scanTranscript(emptyTranscript).count, 0)
+
+        // ── 三套完整目录结构（useCache: false，不碰用户 ScanCache）──
+        func writeTranscript(base: URL, convId: String, lines: [String]) {
+            let dir = base
+                .appendingPathComponent("brain/\(convId)/.system_generated/logs", isDirectory: true)
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            write(lines, to: dir.appendingPathComponent("transcript.jsonl"))
+        }
+
+        func execSQL(_ dbPath: String, _ statements: [String], blobParams: [(String, [Any])] = []) {
+            var db: OpaquePointer?
+            guard sqlite3_open(dbPath, &db) == SQLITE_OK, let db else {
+                expect("能创建测试 SQLite \(dbPath)", false)
+                return
+            }
+            defer { sqlite3_close(db) }
+            for sql in statements {
+                if sqlite3_exec(db, sql, nil, nil, nil) != SQLITE_OK {
+                    expect("SQL 执行成功: \(sql)", false)
+                }
+            }
+            for (sql, params) in blobParams {
+                var stmt: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                    expect("SQL 准备成功: \(sql)", false)
+                    continue
+                }
+                defer { sqlite3_finalize(stmt) }
+                for (idx, p) in params.enumerated() {
+                    let col = Int32(idx + 1)
+                    if let d = p as? Data {
+                        d.withUnsafeBytes { raw in
+                            sqlite3_bind_blob(stmt, col, raw.baseAddress, Int32(raw.count), unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                        }
+                    } else if let s = p as? String {
+                        sqlite3_bind_text(stmt, col, s, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                    }
+                }
+                if sqlite3_step(stmt) != SQLITE_DONE {
+                    expect("SQL 写入成功: \(sql)", false)
+                }
+            }
+        }
+
+        func makeTrajectoryBlob(uri: String) -> Data {
+            func encodeVarint(_ value: Int) -> [UInt8] {
+                var v = UInt64(value)
+                var out: [UInt8] = []
+                repeat {
+                    var b = UInt8(v & 0x7F)
+                    v >>= 7
+                    if v != 0 { b |= 0x80 }
+                    out.append(b)
+                } while v != 0
+                return out
+            }
+            let uriBytes = Array(uri.utf8)
+            var inner: [UInt8] = [0x0A]
+            inner.append(contentsOf: encodeVarint(uriBytes.count))
+            inner.append(contentsOf: uriBytes)
+            inner.append(contentsOf: [0x1A, 0x00])
+            var outer: [UInt8] = [0x0A]
+            outer.append(contentsOf: encodeVarint(inner.count))
+            outer.append(contentsOf: inner)
+            return Data(outer)
+        }
+
+        let appDir = root.appendingPathComponent("antigravity", isDirectory: true)
+        let ideDir = root.appendingPathComponent("antigravity-ide", isDirectory: true)
+        let cliDir = root.appendingPathComponent("antigravity-cli", isDirectory: true)
+        for d in [appDir, ideDir, cliDir] {
+            try? fm.createDirectory(at: d.appendingPathComponent("conversations", isDirectory: true), withIntermediateDirectories: true)
+        }
+
+        // 1) App：一个普通会话 + 一个无转录空目录 + 一个重叠 .pb + 一个仅 .pb 旧会话
+        writeTranscript(base: appDir, convId: "app-conv", lines: [
+            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-24T03:21:17Z","model":"gemini-4-neon-medium","input_tokens":500,"cache_read_tokens":2000,"output_tokens":100}"#,
+        ])
+        try? fm.createDirectory(at: appDir.appendingPathComponent("brain/empty-conv/scratch", isDirectory: true), withIntermediateDirectories: true)
+        try? Data([0x01]).write(to: appDir.appendingPathComponent("conversations/app-conv.pb"))
+        try? Data([0x02]).write(to: appDir.appendingPathComponent("conversations/pb-only.pb"))
+        execSQL(appDir.appendingPathComponent("conversation_summaries.db").path, [
+            "CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, workspace_uris text, source text, app_data_dir text, parent_conversation_id text);",
+            #"INSERT INTO conversation_summaries VALUES ('app-conv', '["file:///Users/you/.local/share/agy-acp","file:///Users/you/work/%E4%B8%AD%E6%96%87"]', '', 'antigravity', '');"#,
+        ])
+
+        // 2) IDE：无 conversation_summaries.db，靠 conversations/<id>.db 的 protobuf blob 取项目路径
+        writeTranscript(base: ideDir, convId: "ide-conv", lines: [
+            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-25T03:00:00Z","model":"gemini-4-neon-high","input_tokens":300,"cache_read_tokens":0,"output_tokens":50}"#,
+        ])
+        execSQL(ideDir.appendingPathComponent("conversations/ide-conv.db").path, [
+            "CREATE TABLE trajectory_meta (trajectory_id text PRIMARY KEY, source integer);",
+            "INSERT INTO trajectory_meta VALUES ('t1', 1);",
+            "CREATE TABLE trajectory_metadata_blob (id text PRIMARY KEY, data blob);",
+        ], blobParams: [
+            ("INSERT INTO trajectory_metadata_blob VALUES (?, ?);", ["main", makeTrajectoryBlob(uri: "file:///Users/you/work/ide-proj")]),
+        ])
+
+        // 3) CLI：父会话 + 子代理（通过 parent_conversation_id 归并）+ history.jsonl 回退会话 + trajectory_meta source==17
+        writeTranscript(base: cliDir, convId: "cli-parent", lines: [
+            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-26T04:00:00Z","model":"gemini-pro-orchestrator","input_tokens":1000,"cache_read_tokens":3000,"output_tokens":200}"#,
+        ])
+        writeTranscript(base: cliDir, convId: "cli-child", lines: [
+            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-26T04:01:00Z","model":"gemini-flash-worker-agy","input_tokens":400,"cache_read_tokens":1000,"output_tokens":100}"#,
+        ])
+        writeTranscript(base: cliDir, convId: "cli-hist", lines: [
+            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-26T05:00:00Z","model":"gemini-4-neon-high","input_tokens":200,"cache_read_tokens":0,"output_tokens":50}"#,
+        ])
+        write([
+            #"{"conversationId":"cli-hist","workspace":"/Users/you/work/hist-proj","display":"hi"}"#,
+        ], to: cliDir.appendingPathComponent("history.jsonl"))
+        execSQL(cliDir.appendingPathComponent("conversation_summaries.db").path, [
+            "CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, workspace_uris text, source text, app_data_dir text, parent_conversation_id text);",
+            #"INSERT INTO conversation_summaries VALUES ('cli-parent', '["file:///Users/you/work/cli-proj","file:///Users/you/.local/share/agy-acp"]', 'CORTEX_TRAJECTORY_SOURCE_CLI', 'antigravity-cli', '');"#,
+            #"INSERT INTO conversation_summaries VALUES ('cli-child', '["file:///Users/you/.local/share/agy-acp"]', 'CORTEX_TRAJECTORY_SOURCE_CLI', 'antigravity-cli', 'cli-parent');"#,
+        ])
+        // 用非 cli 名字目录配合 source == 17 单独验证 DB source 识别
+        let customCliDir = root.appendingPathComponent("custom-root", isDirectory: true)
+        try? fm.createDirectory(at: customCliDir.appendingPathComponent("conversations", isDirectory: true), withIntermediateDirectories: true)
+        writeTranscript(base: customCliDir, convId: "src17-conv", lines: [
+            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-27T01:00:00Z","model":"gemini-4-neon-high","input_tokens":100,"cache_read_tokens":0,"output_tokens":10}"#,
+        ])
+        execSQL(customCliDir.appendingPathComponent("conversations/src17-conv.db").path, [
+            "CREATE TABLE trajectory_meta (trajectory_id text PRIMARY KEY, source integer);",
+            "INSERT INTO trajectory_meta VALUES ('t17', 17);",
+        ])
+
+        // 传入旧版 `<root>/conversations` 子目录也应能向上还原 `<root>` 扫到 brain/ 与 summaries
+        let scanned = AntigravityProvider().scan(paths: [
+            appDir.appendingPathComponent("conversations").path,
+            ideDir.path,
+            cliDir.path,
+            customCliDir.path,
+        ], useCache: false)
+
+        let appRecs = scanned.filter { $0.sessionId == "app-conv" }
+        equal("隐藏目录 .system_generated 下的转录能被扫出且与同 ID .pb 不重复计", appRecs.count, 1)
+        equal("App 会话归属 .antigravity", appRecs.first?.provider, .antigravity)
+        equal("workspace_uris 过滤 agy-acp 并解码百分号中文路径", appRecs.first?.projectCwd, "/Users/you/work/中文")
+        expect("无转录的空会话目录不产生假会话", !scanned.contains { $0.sessionId == "empty-conv" })
+
+        let pbOnlyRecs = scanned.filter { $0.sessionId == "pb-only" }
+        equal("仅 .pb 的旧会话补录 1 条仅会话记录", pbOnlyRecs.count, 1)
+        equal("仅 .pb 的旧会话 model 为 <sessions-only>", pbOnlyRecs.first?.model, "<sessions-only>")
+
+        let ideRec = scanned.first { $0.sessionId == "ide-conv" }
+        equal("IDE 会话归属 .antigravity", ideRec?.provider, .antigravity)
+        equal("无 summaries.db 时从 trajectory_metadata_blob protobuf 提取项目路径", ideRec?.projectCwd, "/Users/you/work/ide-proj")
+
+        let cliParentGroup = scanned.filter { $0.sessionId == "cli-parent" }
+        equal("CLI 子代理通过 parent_conversation_id 归并到父会话", cliParentGroup.count, 2)
+        expect("CLI 子代理归属 .antigravityCLI", cliParentGroup.allSatisfy { $0.provider == .antigravityCLI })
+        expect("子代理无有效项目路径时继承父会话工作目录",
+               cliParentGroup.allSatisfy { $0.projectCwd == "/Users/you/work/cli-proj" })
+        let agg = UsageStore.aggregate(cliParentGroup)
+        equal("聚合后父子合并为 1 个会话", agg.sessions.first?.count, 1)
+        equal("聚合后父子 token 与请求数完整相加", agg.rows.reduce(0) { $0 + $1.total }, 5700)
+        equal("聚合后父子 requests 相加为 2", agg.rows.reduce(0) { $0 + $1.requests }, 2)
+
+        equal("history.jsonl 回退提取 workspace", scanned.first { $0.sessionId == "cli-hist" }?.projectCwd, "/Users/you/work/hist-proj")
+        equal("trajectory_meta.source == 17 识别为 .antigravityCLI",
+              scanned.first { $0.sessionId == "src17-conv" }?.provider, .antigravityCLI)
+
+        // 旧默认路径迁移：精确匹配才迁移，用户自定义路径不动
+        let fakeHome = "/Users/you"
+        let legacyPaths = [
+            "\(fakeHome)/.gemini/antigravity/conversations",
+            "\(fakeHome)/.gemini/antigravity-ide/conversations",
+        ]
+        equal("旧版默认路径自动迁到三目录新默认路径",
+              SourceKind.migratedAntigravityPaths(legacyPaths, home: fakeHome),
+              [
+                "\(fakeHome)/.gemini/antigravity",
+                "\(fakeHome)/.gemini/antigravity-ide",
+                "\(fakeHome)/.gemini/antigravity-cli",
+              ])
+        let customPaths = ["\(fakeHome)/custom/agy"]
+        equal("用户自定义路径不被迁移覆盖",
+              SourceKind.migratedAntigravityPaths(customPaths, home: fakeHome),
+              customPaths)
     }
 
     // MARK: 3. 聚合
@@ -640,6 +874,14 @@ enum SelfTest {
         expect("候选里含去掉档位后缀的名字", c.contains("claude-sonnet-4-5-20250929"))
         expect("候选里含去掉日期后缀的名字", c.contains("claude-sonnet-4-5"))
         expect("候选里含点号写法", c.contains("claude-sonnet-4.5"))
+        expect("候选里含去掉 -xhigh 后缀的名字",
+               PricingService.candidates(for: "gemini-4-neon-xhigh").contains("gemini-4-neon"))
+        let samplePrice = ModelPrice.perMillion(input: 4, output: 20, cacheRead: 0.2)
+        let officialRank = PricingService.providerPriority(for: "gemini/gemini-4-carbon", price: samplePrice)
+        let replicateRank = PricingService.providerPriority(for: "replicate/google/gemini-4-carbon", price: samplePrice)
+        let gmiRank = PricingService.providerPriority(for: "gmi/google/gemini-4-carbon", price: samplePrice)
+        expect("价格渠道归一化：官方 gemini/ 优先于 replicate/ 与 gmi/",
+               officialRank < replicateRank && officialRank < gmiRank)
 
         // 逐行解析：只吐带标记的行，坏行跳过而不是整份失败
         let dir = tempDir("parse")

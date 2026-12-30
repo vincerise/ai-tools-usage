@@ -36,7 +36,7 @@ Claude Code 默认保留 30 天本地日志，过了就没了。
 
 | 功能 | 说明 |
 |---|---|
-| **10 个数据源** | Claude Code、Codex（Desktop / IDE / CLI）、Devin、Cursor、Qoder、CodeBuddy、Windsurf、Antigravity、TRAE |
+| **11 个数据源** | Claude Code、Codex（Desktop / IDE / CLI）、Devin、Cursor、Qoder、CodeBuddy、Windsurf、Antigravity（App / IDE / CLI）、TRAE |
 | **四种汇总维度** | 按设备 / 按模型 / 按项目 / 按日期，可排序，明细表与图表联动；项目另有看板卡，归组可按 Git 仓库根目录或会话工作目录 |
 | **费用估算** | 自动拉 LiteLLM 价格表计价；匹配不到的显示 `Unpriced`，可在设置里手动补价 |
 | **菜单栏常驻** | 图标旁显示今日/本月费用、token、请求数，点开是带近 7 天迷你柱的面板 |
@@ -65,13 +65,15 @@ Claude Code 默认保留 30 天本地日志，过了就没了。
 | Qoder IDE | `~/Library/Application Support/Qoder/SharedClientCache/cache/db/local.db`、`~/.qoder/shared_client/…` | `chat_message.token_info`（prompt/completion/cached），模型多为 auto 路由档 → 未计价 |
 | CodeBuddy Code | `~/.codebuddy/projects/**/*.jsonl` | 与 Claude Code 同格式 |
 | Windsurf | `~/.codeium/windsurf/cascade/*.pb` | **本地加密**（熵 8.0），仅统计会话数与活跃日期 |
-| Antigravity | `~/.gemini/antigravity*/conversations/*.pb` | **本地加密**，仅统计会话数与活跃日期 |
+| Antigravity（App / IDE） | `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl`（兼容旧版 `conversations/*.pb`） | 每步模型响应与上下文 `CHECKPOINT` 的四桶 token（`input_tokens` 已是不含缓存的输入），按 `step_index` 去重，子代理按 `parent_conversation_id` 归并会话 ID；早期无 token 转录与旧 `*.pb` 回退仅计会话 |
+| Antigravity CLI | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`（或按 `conversation_summaries.db` / `trajectory_meta.source` 区分） | 同上 |
 | TRAE | `~/Library/Application Support/Trae*/ModularData/ai-agent/database.db` | **SQLCipher 加密**（密钥仅存进程内存），暂无法读取，仅保留数据源占位 |
 
 读不到的环境如实标注「加密」或「未检测到」，**不猜、不按 0 计**。
 
 项目路径取自各数据源自己的会话元数据：Claude Code / CodeBuddy 用 JSONL 里的 `cwd`，Codex 用
-`session_meta.payload.cwd`，Devin 用 `sessions.working_directory`，Cursor 从 workspace 字段尽力而为。
+`session_meta.payload.cwd`，Devin 用 `sessions.working_directory`，Antigravity 按顺序取
+`conversation_summaries.db`、`history.jsonl`、`conversations/<id>.db`（`trajectory_metadata_blob`），Cursor 从 workspace 字段尽力而为。
 Qoder 没有工作目录字段，旧版设备档案里也没有记路径 —— 这部分 token 统一归入「未归类」，不猜、不按 0 计。
 默认按 Git 仓库根目录合并（同一仓库的子目录算一个项目），也可以在 设置 → 显示与留存 里改成按会话工作目录
 原样分组；切换只重算内存里的聚合行，不重扫日志。看板卡与明细里的项目行都有右键菜单「在访达中打开项目」——
@@ -102,7 +104,7 @@ processed = uncached input + cache read + cache write + output
 产物是 arm64 + x86_64 通用二进制。
 
 **读法。** JSONL 逐行流式解析，只挑带用量标记的行；SQLite 只读，按 `row_id` 增量扫；
-本地加密的（Windsurf / Antigravity / TRAE）不尝试解密 —— 能数会话的只报会话，读不出的如实标注，
+本地加密的（Windsurf、旧版 Antigravity `*.pb` 历史会话、TRAE）不尝试解密 —— 能数会话的只报会话，读不出的如实标注，
 **不猜、不按 0 计**。
 
 **口径。** 四个 token 桶（未缓存输入 / 缓存读 / 缓存写 / 输出）统一成一个 `processed`，
@@ -120,7 +122,7 @@ processed = uncached input + cache read + cache write + output
 
 **工程。** 解析结果按 `(path, size, mtime)` 缓存，刷新只重解析变过的文件；
 界面上的每个数都有一个机器可读的出口（`--dump` / `--menu` / `--retention` / `--export`），
-排版有一组离屏快照核对（`--render`），口径有一份 364 条断言的自测（`--selftest`）。
+排版有一组离屏快照核对（`--render`），口径有一份 396 条断言的自测（`--selftest`）。
 
 ## 隐私
 
@@ -142,7 +144,7 @@ processed = uncached input + cache read + cache write + output
   （`device-<deviceId>.json`，只含 token 分量、会话数与项目路径）。档案里**不含**会话 id、不含 prompt 内容、不含费用。
   项目路径是工作目录 / Git 仓库根的绝对路径 —— 不含任何对话内容，但确实会暴露项目目录的名字与位置，
   这一点先写在这里。
-- 加密读不了的数据源（Windsurf / Antigravity / TRAE），本 App 不做解密、不尝试绕过。
+- 加密读不了的数据源（Windsurf、旧版 Antigravity `*.pb` 历史会话、TRAE），本 App 不做解密、不尝试绕过。
 
 ## 安装
 
@@ -341,7 +343,7 @@ APP="build/Build/Products/Release/AI Usage.app/Contents/MacOS/AI Usage"
 | `--dump [天数]` | 打印汇总，默认 90 天。**天数写裸整数**：`--dump 7`。写成 `--dump "7 days"` 不报错但**不生效** —— 解析用的是 `Int($0)`，解析不出来就一声不响地退回 90 天 |
 | `--menu` | 菜单栏摘要（固定窗口：今日 / 本月 / 近 7 天），末尾另打一行 `label:` —— 那是菜单栏上**真正显示的那行字**（由你的配置拼出来）。数字对得上不等于那行字对：「今日 $ $16.86」这种拼写毛病只有把拼好的串打出来才看得见 |
 | `--retention` | 留存对照表。只打印 `cleanupPeriodDays` 这**一个**值，不碰 `~/.claude/settings.json` 里的其它内容 |
-| `--selftest` | 364 条断言，失败退出码非 0 |
+| `--selftest` | 396 条断言，失败退出码非 0 |
 | `--render <目录>` | 离屏快照（`TextEditor` / `Form` / `Menu` 这类 AppKit 承载的视图走真实 `NSWindow` 抓图，见 `RenderHarness.captureWindow`；高度由内容决定的视图自己量，见 `captureFitting`） |
 | `--bench` | 主界面光栅化耗时中位数 |
 | `--export <目录> [csv\|tsv\|json] [device\|model\|project\|day]` | 按维度导出三种格式，逐字节可核对 |
@@ -388,7 +390,7 @@ project.yml                    工程配置的唯一事实来源（XcodeGen）
 ## 已知限制
 
 - **界面只有简体中文**，没有做本地化。
-- **Windsurf / Antigravity / TRAE 读不到 token**：本地是加密的，只统计会话数与活跃日期。
+- **Windsurf / TRAE（及旧版 Antigravity `*.pb` 历史会话）读不到 token**：本地是加密的，只统计会话数与活跃日期。
 - **项目归组依赖数据源提供的工作目录**：Qoder 没有这个字段，旧版设备档案也没记路径，这部分 token 只能落在「未归类」。
   同步的是绝对路径，同一仓库在两台机器上检出位置不同时会被当成两个项目 —— 本 App 不读 `.git/config` 的 remote 去猜。
 - **费用是估算**，按 LiteLLM 的公共价格表算，不包含订阅制、额度包、企业折扣。

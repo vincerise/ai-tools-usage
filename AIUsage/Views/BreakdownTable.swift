@@ -80,7 +80,7 @@ struct BreakdownTable: View {
             // 请求数紧挨着 Tokens：服务商账单上这两个数就是这么并排的
             // （「请求 2,061 / Token 222.83M」），对账时视线不用横跨整张表
             SortHeader(title: "请求数", key: .requests, width: 68, alignment: .trailing,
-                       hint: "本地记录的模型响应条数。一次带用量的响应算 1 次，跟服务商账单上的请求数对得上。\nWindsurf / Antigravity 本地数据加密、只有会话数，显示「—」；有设备的档案是旧版本 App 写的时，缺的那部分数不出来，写成 ≥。")
+                       hint: "本地记录的模型响应条数。一次带用量的响应算 1 次，跟服务商账单上的请求数对得上。\nWindsurf（及旧版 Antigravity 加密会话）本地数据加密、只有会话数，显示「—」；有设备的档案是旧版本 App 写的时，缺的那部分数不出来，写成 ≥。")
             SortHeader(title: "费用", key: .cost, width: 110, alignment: .trailing)
             Text("占比").frame(width: 158, alignment: .trailing)
             // 明细列每种维度都留位：只在「按模型」出现的话，切维度整张表会横向跳动
@@ -329,7 +329,7 @@ struct BreakdownTable: View {
                     .font(.system(size: 12.5)).foregroundStyle(Theme.gray500)
                     .help(row.requestsPartial
                           ? "本地量不到调用次数：这个范围里的设备档案是旧版本 App 写的"
-                          : "本地量不到：Windsurf / Antigravity 的数据是加密的，只数得出会话数")
+                          : "本地量不到：Windsurf（及旧版 Antigravity 加密会话）的数据是加密的，只数得出会话数")
             }
         }
 

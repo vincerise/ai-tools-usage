@@ -72,6 +72,8 @@ enum DemoData {
         "gpt-5.1": .perMillion(input: 1.25, output: 10, cacheRead: 0.125),
         "gpt-5": .perMillion(input: 1.25, output: 10, cacheRead: 0.125),
         "qwen3-coder-plus": .perMillion(input: 1, output: 5),
+        "gemini-4-neon": .perMillion(input: 3, output: 15, cacheRead: 0.15),
+        "gemini-4-hydrogen": .perMillion(input: 1.5, output: 7.5, cacheRead: 0.075),
     ]
 
     // MARK: 更新
@@ -210,14 +212,21 @@ enum DemoData {
                 requests: 4...22, requestsPerSession: 12, dayChance: 0.3,
                 input: 500...3_000, cacheRead: 7_000...40_000, cacheWrite: 500...4_000, output: 200...1_500,
                 projects: [acmeWeb, ossCLI, notes]),
-        // 这两个本地数据加密，只数会话 —— 主界面上它们 token 为 0、请求数写「—」，
-        // 少了它们就看不出这套「拿不到 token 的环境怎么处理」
+        // Windsurf 本地数据加密，只数会话 —— 主界面上它 token 为 0、请求数写「—」，
+        // 少了它就看不出这套「拿不到 token 的环境怎么处理」
         Profile(provider: .windsurf,
                 models: [], requests: 3...20, requestsPerSession: 1, dayChance: 0.35,
                 input: 0...0, cacheRead: 0...0, cacheWrite: 0...0, output: 0...0, sessionsOnly: true),
         Profile(provider: .antigravity,
-                models: [], requests: 2...14, requestsPerSession: 1, dayChance: 0.28,
-                input: 0...0, cacheRead: 0...0, cacheWrite: 0...0, output: 0...0, sessionsOnly: true),
+                models: ["gemini-4-neon-high", "gemini-4-neon-medium"],
+                requests: 5...24, requestsPerSession: 14, dayChance: 0.36,
+                input: 1_200...5_000, cacheRead: 15_000...85_000, cacheWrite: 0...0, output: 300...1_800,
+                projects: [acmeWeb, orbitDesign]),
+        Profile(provider: .antigravityCLI,
+                models: ["gemini-4-neon-high", "gemini-4-hydrogen"],
+                requests: 6...28, requestsPerSession: 18, dayChance: 0.42,
+                input: 1_000...4_500, cacheRead: 18_000...95_000, cacheWrite: 0...0, output: 250...1_600,
+                projects: [acmeAPI, ossCLI]),
     ]
 
     private static func makeRecords(seed: UInt64, days: Int, scale: Double) -> [UsageRecord] {

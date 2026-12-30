@@ -151,7 +151,7 @@ extension ProviderKind {
         case .windsurf: return Theme.series[5]
         case .antigravity: return Theme.series[6]
         case .qoder: return Theme.series[7]
-        case .trae, .codebuddy: return Theme.seriesOther
+        case .antigravityCLI, .trae, .codebuddy: return Theme.seriesOther
         }
     }
 }

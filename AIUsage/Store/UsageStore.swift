@@ -441,6 +441,13 @@ final class UsageStore: ObservableObject {
         for kind in SourceKind.allCases where sourceConfigs[kind] == nil {
             sourceConfigs[kind] = SourceConfig(paths: kind.configuredDefaultPaths)
         }
+        if !DemoRuntime.isActive, let agy = sourceConfigs[.antigravity] {
+            let migrated = SourceKind.migratedAntigravityPaths(agy.paths)
+            if migrated != agy.paths {
+                sourceConfigs[.antigravity]?.paths = migrated
+                saveConfigs()
+            }
+        }
         pricing.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.recompute() }

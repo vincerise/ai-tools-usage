@@ -20,6 +20,8 @@ struct DailyChartView: View {
     /// 悬浮动画只作用在提示卡这一层（见 chartOverlay）：十字线本身必须跟手，
     /// 给它加动画只会让准线追着鼠标跑，还白白多渲染几十帧图表。
     private static let tooltipAnimation = Animation.easeOut(duration: 0.13)
+    /// 标题行右侧图例上限：活跃环境超过 5 个时收进「+N」，保证窄窗下标题仍是单行。
+    private static let maxLegendItems = 5
 
     var body: some View {
         // 一次算好：providers / series 在下面被引用十几次，而它们每次都要全量扫一遍
@@ -55,12 +57,21 @@ struct DailyChartView: View {
 
     /// 折线图的图例用「短线键」而不是圆点，形状与图上标记一致
     private func legend(_ data: ChartData) -> some View {
-        HStack(spacing: 14) {
-            ForEach(data.providers) { p in
+        let shown = Array(data.orderedProviders.prefix(Self.maxLegendItems))
+        let hidden = Array(data.orderedProviders.dropFirst(Self.maxLegendItems))
+        return HStack(spacing: 14) {
+            ForEach(shown) { p in
                 HStack(spacing: 5) {
                     Capsule().fill(p.accent).frame(width: 12, height: 2.5)
-                    Text(p.displayName).font(.system(size: 12)).foregroundStyle(Theme.gray600)
+                    Text(p.displayName).font(.system(size: 12)).foregroundStyle(Theme.gray600).lineLimit(1)
                 }
+            }
+            if !hidden.isEmpty {
+                Text("+\(hidden.count)")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.gray500)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Theme.divider, in: Capsule())
+                    .help(hidden.map(\.displayName).joined(separator: " · "))
             }
         }
     }
@@ -195,6 +206,8 @@ struct DailyChartView: View {
 /// 悬浮时的 `Calendar.isDate` 更是每次鼠标移动都要跑几百遍 —— 这是掉帧的一部分来源。
 private struct ChartData {
     let providers: [ProviderKind]
+    /// 图例按当前范围内总值降序排列，溢出时优先留住主力环境。
+    let orderedProviders: [ProviderKind]
     let series: [DailyPoint]
     /// 按「当天 0 点」索引，鼠标移到哪天就取哪天的，不再全量过滤 + 日历比较
     private let byDay: [Date: [DailyPoint]]
@@ -204,7 +217,14 @@ private struct ChartData {
         self.metric = metric
         let active = ProviderKind.allCases.filter { k in points.contains { $0.provider == k && Self.rawValue($0, metric) > 0 } }
         self.providers = active
-        self.series = points.filter { active.contains($0.provider) }
+        var totals: [ProviderKind: Double] = [:]
+        let filtered = points.filter { active.contains($0.provider) }
+        for p in filtered { totals[p.provider, default: 0] += Self.rawValue(p, metric) }
+        self.orderedProviders = active.sorted {
+            let a = totals[$0] ?? 0, b = totals[$1] ?? 0
+            return a == b ? $0.rawValue < $1.rawValue : a > b
+        }
+        self.series = filtered
         self.byDay = Dictionary(grouping: series) { Calendar.current.startOfDay(for: $0.day) }
     }
 
